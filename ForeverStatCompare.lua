@@ -1,43 +1,56 @@
 local ADDON = ...
 
 local enabled = true
-local cache = {}
+
 local drawn = {}
 
+-- One registry handles direct item bonuses and primary-stat inputs. Keys are
+-- Forever's C_Item.GetItemStats keys (ITEM_MOD_*_SHORT); suffix matching also
+-- accepts newly added school/resistance/rating keys without silently losing
+-- their direct value.
 local STAT_KEYS = {
-    ITEM_MOD_STRENGTH_SHORT = "Strength",
-    ITEM_MOD_AGILITY_SHORT = "Agility",
-    ITEM_MOD_STAMINA_SHORT = "Stamina",
-    ITEM_MOD_INTELLECT_SHORT = "Intellect",
-    ITEM_MOD_SPIRIT_SHORT = "Spirit",
-    ITEM_MOD_HEALTH_SHORT = "Health",
-    ITEM_MOD_ATTACK_POWER_SHORT = "AttackPower",
-    ITEM_MOD_MELEE_ATTACK_POWER_SHORT = "AttackPower",
-    ITEM_MOD_RANGED_ATTACK_POWER_SHORT = "RangedAttackPower",
-    ITEM_MOD_CRIT_RATING_SHORT = "CritRating",
-    ITEM_MOD_CRIT_MELEE_RATING_SHORT = "MeleeCritRating",
-    ITEM_MOD_CRIT_RANGED_RATING_SHORT = "RangedCritRating",
-    ITEM_MOD_CRIT_SPELL_RATING_SHORT = "SpellCritRating",
-    ITEM_MOD_DODGE_RATING_SHORT = "DodgeRating",
-    ITEM_MOD_PARRY_RATING_SHORT = "ParryRating",
-    ITEM_MOD_HIT_RATING_SHORT = "HitRating",
-    ITEM_MOD_HIT_MELEE_RATING_SHORT = "MeleeHitRating",
-    ITEM_MOD_HIT_RANGED_RATING_SHORT = "RangedHitRating",
-    ITEM_MOD_HASTE_RATING_SHORT = "HasteRating",
-    ITEM_MOD_SPELL_POWER_SHORT = "SpellPower",
-    ITEM_MOD_SPELL_DAMAGE_DONE_SHORT = "SpellPower",
-    ITEM_MOD_SPELL_HEALING_DONE_SHORT = "Healing",
-    ITEM_MOD_MANA_REGENERATION_SHORT = "MP5",
+    STRENGTH = "Strength", AGILITY = "Agility", STAMINA = "Stamina",
+    INTELLECT = "Intellect", SPIRIT = "Spirit", HEALTH = "Health", MANA = "Mana",
+    ARMOR = "Armor", ATTACK_POWER = "AttackPower", MELEE_ATTACK_POWER = "AttackPower",
+    RANGED_ATTACK_POWER = "RangedAttackPower", SPELL_POWER = "SpellPower",
+    SPELL_DAMAGE_DONE = "SpellPower", SPELL_HEALING_DONE = "Healing",
+    HEALTH_REGEN = "HP5", HEALTH_REGENERATION = "HP5",
+    MANA_REGENERATION = "MP5", MANA_REGEN = "MP5",
+    DEFENSE_SKILL_RATING = "Defense", DEFENSE = "Defense",
+    CRIT_RATING = "CritRating", CRIT_MELEE_RATING = "MeleeCritRating",
+    CRIT_RANGED_RATING = "RangedCritRating", CRIT_SPELL_RATING = "SpellCritRating",
+    DODGE_RATING = "DodgeRating", PARRY_RATING = "ParryRating", BLOCK_RATING = "BlockRating",
+    HIT_RATING = "HitRating", HIT_MELEE_RATING = "MeleeHitRating",
+    HIT_RANGED_RATING = "RangedHitRating", HIT_SPELL_RATING = "SpellHitRating",
+    SPELL_HIT_RATING = "SpellHitRating", HASTE_RATING = "HasteRating",
+    HASTE_MELEE_RATING = "MeleeHasteRating", HASTE_RANGED_RATING = "RangedHasteRating",
+    HASTE_SPELL_RATING = "SpellHasteRating",
+    FIRE_RESISTANCE = "FireResistance", RESISTANCE_FIRE = "FireResistance",
+    NATURE_RESISTANCE = "NatureResistance", RESISTANCE_NATURE = "NatureResistance",
+    FROST_RESISTANCE = "FrostResistance", RESISTANCE_FROST = "FrostResistance",
+    SHADOW_RESISTANCE = "ShadowResistance", RESISTANCE_SHADOW = "ShadowResistance",
+    ARCANE_RESISTANCE = "ArcaneResistance", RESISTANCE_ARCANE = "ArcaneResistance",
 }
 
 local LABELS = {
     Strength = "Strength", Agility = "Agility", Stamina = "Stamina",
     Intellect = "Intellect", Spirit = "Spirit", Health = "Health",
     AttackPower = "Attack power", RangedAttackPower = "Ranged attack power",
-    Crit = "Crit", SpellCrit = "Spell crit", Dodge = "Dodge", Parry = "Parry",
-    Hit = "Hit", Haste = "Haste", SpellPower = "Spell power", Healing = "Healing",
-    MP5 = "Mana per 5 sec", Mana = "Mana",
+    Armor = "Armor", Defense = "Defense", Crit = "Melee crit", RangedCrit = "Ranged crit",
+    SpellCrit = "Spell crit", Dodge = "Dodge", Parry = "Parry", Block = "Block",
+    Hit = "Melee hit", RangedHit = "Ranged hit", SpellHit = "Spell hit",
+    Haste = "Melee haste", RangedHaste = "Ranged haste", SpellHaste = "Spell haste",
+    SpellPower = "Spell power", Healing = "Healing", MP5 = "Mana regen",
+    HP5 = "Health regen", Mana = "Mana", FireResistance = "Fire resistance",
+    NatureResistance = "Nature resistance", FrostResistance = "Frost resistance",
+    ShadowResistance = "Shadow resistance", ArcaneResistance = "Arcane resistance",
 }
+
+local function StatForItemKey(key)
+    local token = type(key) == "string" and key:match("^ITEM_MOD_(.-)_SHORT$")
+    if not token then return end
+    return STAT_KEYS[token]
+end
 
 local function UsableNumber(value)
     return type(value) == "number" and not (issecretvalue and issecretvalue(value))
@@ -59,17 +72,29 @@ local function ItemLink(tooltip)
     return link
 end
 
+local BASE_ARMOR_INVENTORY_TYPES = {
+    INVTYPE_HEAD = true, INVTYPE_SHOULDER = true, INVTYPE_CHEST = true,
+    INVTYPE_ROBE = true, INVTYPE_WRIST = true, INVTYPE_HAND = true,
+    INVTYPE_WAIST = true, INVTYPE_LEGS = true, INVTYPE_FEET = true,
+}
+
 local function Stats(link)
     if type(link) ~= "string" or not C_Item or not C_Item.GetItemStats then return end
+    local _, _, _, inventoryType = C_Item.GetItemInfoInstant(link)
+    local scalesAsBaseArmor = BASE_ARMOR_INVENTORY_TYPES[inventoryType] == true
     local raw = C_Item.GetItemStats(link)
     if type(raw) ~= "table" then return end
     local out = {}
     for key, value in pairs(raw) do
-        local stat = STAT_KEYS[key]
-        if stat and type(value) == "number" then
+        local stat = StatForItemKey(key)
+        if stat and UsableNumber(value) then
             out[stat] = (out[stat] or 0) + value
         end
     end
+    -- Enchants are a separate line on Forever tooltips. Use the printed base
+    -- attribute and enchant together so a stat already in GetItemStats is not doubled.
+    local baseStats = {}
+    local enchantStats = {}
     -- GetItemStats does not always include English Equip: effects such as
     -- Attack Power. Read the item's own tooltip so equipped effects are part
     -- of the replacement delta too.
@@ -77,16 +102,47 @@ local function Stats(link)
         local data = C_TooltipInfo.GetHyperlink(link)
         for _, line in ipairs((data and data.lines) or {}) do
             local text = line.leftText
-            if type(text) == "string" then
+            if type(text) == "string" and not (issecretvalue and issecretvalue(text)) then
                 local lower = text:lower()
+                local plain = lower:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+                local amount, attr = plain:match("^%+(%d+)%s+(%a+)%s*$")
+                if amount then baseStats[attr] = tonumber(amount) end
+                -- Native item armor is printed as "N Armor" (without a +).
+                -- Keep it separate from green Enchanted: Armor +N bonuses so
+                -- form armor multipliers apply only to the item's base armor.
+                local armor = plain:match("^(%d+)%s+armor%s*$")
+                if armor then baseStats.armor = tonumber(armor) end
+                if plain:match("^enchanted:") then
+                    for stat, n in plain:gmatch("(%a+)%s+%+(%d+)") do enchantStats[stat] = tonumber(n) end
+                end
                 if lower:find("equip:", 1, true) then
                     local value = lower:match("%+(%d+)%s+attack power") or lower:match("attack power by (%d+)")
-                    if value and not out.AttackPower then out.AttackPower = tonumber(value) end
+                    -- GetItemStats includes equip effects when it exposes that
+                    -- stat. Parse the tooltip only as a fallback to avoid adding
+                    -- the same Equip: bonus twice.
+                    if value and not out.AttackPower then out.EquipAttackPower = (out.EquipAttackPower or 0) + tonumber(value) end
                     value = lower:match("%+(%d+)%s+ranged attack power") or lower:match("ranged attack power by (%d+)")
-                    if value and not out.RangedAttackPower then out.RangedAttackPower = tonumber(value) end
+                    if value and not out.RangedAttackPower then out.EquipRangedAttackPower = (out.EquipRangedAttackPower or 0) + tonumber(value) end
                 end
             end
         end
+    end
+    for _, key in ipairs({ "Strength", "Agility", "Stamina", "Intellect", "Spirit" }) do
+        local stat = key:lower()
+        if enchantStats[stat] then out[key] = (baseStats[stat] or 0) + enchantStats[stat] end
+    end
+    local itemArmor = baseStats.armor
+    if itemArmor == nil then itemArmor = out.Armor or 0 end
+    local enchantArmor = enchantStats.armor or 0
+    if scalesAsBaseArmor then
+        -- Only white armor from standard armor slots receives a form multiplier.
+        out.Armor = itemArmor
+        out.BonusArmor = enchantArmor
+    else
+        -- Armor on jewelry, trinkets, cloaks, and other non-armor slots is a
+        -- flat bonus. Keep it out of the form-scaled base-armor component.
+        out.Armor = 0
+        out.BonusArmor = itemArmor + enchantArmor
     end
     return out
 end
@@ -107,190 +163,209 @@ local function Signed(v)
     return v > 0 and "+" .. Number(v) or Number(v)
 end
 
-local function AddDerived(delta, out)
-    local str = delta.Strength or 0
-    local agi = delta.Agility or 0
-    local int = delta.Intellect or 0
-
-    -- These are the live Forever conversion functions used by the installed
-    -- Forever client and by the project's verified character model.
-    local currentStr = select(2, UnitStat("player", 1)) or 0
-    local currentAgi = select(2, UnitStat("player", 2)) or 0
-    local currentInt = select(2, UnitStat("player", 4)) or 0
-    if (delta.Stamina or 0) ~= 0 then
-        local _, stamina = UnitStat("player", LE_UNIT_STAT_STAMINA or 3)
-        local rate = UnitHPPerStamina("player")
-        local breakpoint = STAMINA_BREAK or 20
-        local function staminaHealth(value)
-            return math.min(value, breakpoint) + math.max(0, value - breakpoint) * rate
-        end
-        if UsableNumber(stamina) and UsableNumber(rate) then
-            out.Health = (delta.Health or 0) + staminaHealth(stamina + delta.Stamina) - staminaHealth(stamina)
-        end
+local function FindSlot(link)
+    for i = 1, 19 do
+        local worn = GetInventoryItemLink("player", i)
+        if worn and not (issecretvalue and issecretvalue(worn)) and worn == link then return i end
     end
-    if type(GetAttackPowerForStat) == "function" and UsableNumber(currentStr) and UsableNumber(currentAgi) then
-        local baseAP = GetAttackPowerForStat(1, currentStr)
-        local changedAP = GetAttackPowerForStat(1, currentStr + str)
-        local ap = UsableNumber(baseAP) and UsableNumber(changedAP) and changedAP - baseAP or 0
-        local agilityAP = 0
-        local _, class = UnitClass("player")
-        if class == "DRUID" then
-            -- Forever's form IDs are Cat=1, Bear=5, Dire Bear=8.
-            local form = type(GetShapeshiftFormID) == "function" and GetShapeshiftFormID()
-            agilityAP = form == 1 and agi or 0
+end
+
+local DIRECT_ROWS = {
+    { "SpellPower", "Spell power", "" },
+    { "Healing", "Healing", "" }, { "HP5", "Health regen", " per 5 sec" },
+    { "MP5", "Mana regen", " per 5 sec" },
+    { "CritRating", "Crit rating", "" }, { "MeleeCritRating", "Melee crit rating", "" },
+    { "SpellCritRating", "Spell crit rating", "" },
+    { "ParryRating", "Parry rating", "" }, { "BlockRating", "Block rating", "" },
+    { "HitRating", "Hit rating", "" }, { "MeleeHitRating", "Melee hit rating", "" },
+    { "SpellHitRating", "Spell hit rating", "" }, { "HasteRating", "Haste rating", "" },
+    { "MeleeHasteRating", "Melee haste rating", "" }, { "SpellHasteRating", "Spell haste rating", "" },
+    { "FireResistance", "Fire resistance", "" }, { "NatureResistance", "Nature resistance", "" },
+    { "FrostResistance", "Frost resistance", "" }, { "ShadowResistance", "Shadow resistance", "" },
+    { "ArcaneResistance", "Arcane resistance", "" },
+}
+
+local function AddRow(rows, label, value, suffix)
+    if UsableNumber(value) and math.abs(value) >= 0.005 then
+        rows[#rows + 1] = { label .. ": " .. Signed(value) .. (suffix or ""), value < 0 and 1 or 0.35 }
+    end
+end
+
+local function SafeDelta(fn, ...)
+    if type(fn) ~= "function" then return end
+    local ok, value = pcall(fn, ...)
+    if ok and UsableNumber(value) then return value end
+end
+
+local function StatAmount(index)
+    if not index then return end
+    local _, effective = UnitStat("player", index)
+    if UsableNumber(effective) then return effective end
+end
+
+local function ConversionDelta(fn, index, delta)
+    if not index or not UsableNumber(delta) or delta == 0 then return 0 end
+    local current = StatAmount(index)
+    if not current then return end
+    local before = SafeDelta(fn, index, current)
+    local after = SafeDelta(fn, index, current + delta)
+    if before and after then return after - before end
+end
+
+local function EffectivePrimaryDelta(index, delta)
+    local current = StatAmount(index)
+    if current then return current, current + delta end
+end
+
+local function BreakpointDelta(current, after, breakpoint, rate)
+    if not (UsableNumber(current) and UsableNumber(after) and UsableNumber(rate)) then return end
+    local function total(v)
+        return math.min(v, breakpoint) + math.max(v - breakpoint, 0) * rate
+    end
+    return total(after) - total(current)
+end
+
+local function TruncateTowardZero(value)
+    if value < 0 then return math.ceil(value) end
+    return math.floor(value)
+end
+
+local function AddPrimaryConversions(rows, delta, form, classFile)
+    local ap = (delta.AttackPower or 0) + (delta.EquipAttackPower or 0)
+    local rangedAP = (delta.RangedAttackPower or 0) + (delta.EquipRangedAttackPower or 0)
+    local strDelta, agiDelta = delta.Strength or 0, delta.Agility or 0
+
+    if strDelta ~= 0 then
+        local amount = ConversionDelta(GetAttackPowerForStat, LE_UNIT_STAT_STRENGTH, strDelta)
+        if amount then ap = ap + amount end
+    end
+    if agiDelta ~= 0 then
+        local melee = ConversionDelta(GetAttackPowerForStat, LE_UNIT_STAT_AGILITY, agiDelta)
+        local ranged = ConversionDelta(GetRangedAttackPowerForStat, LE_UNIT_STAT_AGILITY, agiDelta)
+        if classFile == "DRUID" then
+            if form == "Cat" then ap = ap + agiDelta end
+            if ranged then rangedAP = rangedAP + ranged end
         else
-            -- Forever's class-aware conversion handles Rogue, Hunter, and
-            -- the remaining classes here.
-            local baseAgiAP = GetAttackPowerForStat(2, currentAgi)
-            local changedAgiAP = GetAttackPowerForStat(2, currentAgi + agi)
-            if UsableNumber(baseAgiAP) and UsableNumber(changedAgiAP) then
-                agilityAP = changedAgiAP - baseAgiAP
-            end
-        end
-        ap = ap + agilityAP
-        ap = ap + (delta.AttackPower or 0)
-        if ap ~= 0 then out.AttackPower = (out.AttackPower or 0) + ap end
-    end
-    if type(GetRangedAttackPowerForStat) == "function" and UsableNumber(currentAgi) then
-        local baseRAP = GetRangedAttackPowerForStat(2, currentAgi)
-        local changedRAP = GetRangedAttackPowerForStat(2, currentAgi + agi)
-        local rap = UsableNumber(baseRAP) and UsableNumber(changedRAP) and changedRAP - baseRAP or 0
-        rap = rap + (delta.RangedAttackPower or 0)
-        if rap ~= 0 then out.RangedAttackPower = (out.RangedAttackPower or 0) + rap end
-    end
-    if type(GetCritChanceFromStat) == "function" and UsableNumber(currentAgi) then
-        local baseCrit = GetCritChanceFromStat(2, currentAgi)
-        local changedCrit = GetCritChanceFromStat(2, currentAgi + agi)
-        if UsableNumber(baseCrit) and UsableNumber(changedCrit) then
-            local crit = (changedCrit - baseCrit) * 100
-            if crit ~= 0 then out.Crit = (out.Crit or 0) + crit end
+            if melee then ap = ap + melee end
+            if ranged then rangedAP = rangedAP + ranged end
         end
     end
-    if type(GetSpellCritChanceFromStat) == "function" and UsableNumber(currentInt) then
-        local baseCrit = GetSpellCritChanceFromStat(4, currentInt)
-        local changedCrit = GetSpellCritChanceFromStat(4, currentInt + int)
-        if UsableNumber(baseCrit) and UsableNumber(changedCrit) then
-            local crit = (changedCrit - baseCrit) * 100
-            if crit ~= 0 then out.SpellCrit = (out.SpellCrit or 0) + crit end
-        end
-    end
-    local maxMana = UnitPowerMax and Enum and Enum.PowerType and Enum.PowerType.Mana
-        and UnitPowerMax("player", Enum.PowerType.Mana)
-    if UsableNumber(maxMana) and maxMana > 0 then
-        if int ~= 0 then out.Mana = int * 15 end
+    AddRow(rows, "Attack power", ap)
+    if classFile ~= "DRUID" and (classFile == "WARRIOR" or classFile == "HUNTER" or classFile == "ROGUE") then
+        AddRow(rows, "Ranged attack power", rangedAP)
     end
 
-    local rating = {
-        { "Crit", 9, (delta.CritRating or 0) + (delta.MeleeCritRating or 0) },
-        { "SpellCrit", 11, (delta.CritRating or 0) + (delta.SpellCritRating or 0) },
-        { "Dodge", 3, delta.DodgeRating or 0 },
-        { "Parry", 4, delta.ParryRating or 0 },
-        { "Hit", 6, (delta.HitRating or 0) + (delta.MeleeHitRating or 0) },
-        { "Haste", 18, delta.HasteRating or 0 },
-    }
-    if type(GetCombatRatingBonusForCombatRatingValue) == "function" then
-        for _, r in ipairs(rating) do
-            if r[3] ~= 0 then
-                local pct = GetCombatRatingBonusForCombatRatingValue(r[2], r[3])
-                if pct and pct ~= 0 then out[r[1]] = (out[r[1]] or 0) + pct end
-            end
+    if agiDelta ~= 0 then
+        local crit = ConversionDelta(GetCritChanceFromStat, LE_UNIT_STAT_AGILITY, agiDelta)
+        -- Forever's observed unshifted Druid sheet delta at level 32 is
+        -- +0.19% for +18 Agility. The shifted forms use the live Forever
+        -- stat-conversion API above; retain this measured Humanoid-specific
+        -- sheet ratio rather than reusing the shifted-form result.
+        if classFile == "DRUID" and form == "Humanoid" then
+            crit = agiDelta * (0.19 / 18) / 100
+        end
+        AddRow(rows, "Melee crit", crit and crit * 100, "%")
+        if classFile ~= "DRUID" and (classFile == "WARRIOR" or classFile == "HUNTER" or classFile == "ROGUE") then
+            AddRow(rows, "Ranged crit", crit and crit * 100, "%")
         end
     end
+
+    local intDelta = delta.Intellect or 0
+    if intDelta ~= 0 then
+        local spellCrit = ConversionDelta(GetSpellCritChanceFromStat, LE_UNIT_STAT_INTELLECT, intDelta)
+        AddRow(rows, "Spell crit", spellCrit and spellCrit * 100, "%")
+    end
+
+    -- Forever's verified defense contribution is 0.04 percentage points per
+    -- Defense point. Dodge rating is 12 rating per 1% at every level. The
+    -- server-side Agility-to-Dodge marginal is not exposed by the client, so
+    -- don't infer or print that component.
+    local dodge = (delta.Defense or 0) * 0.04 + (delta.DodgeRating or 0) / 12
+    AddRow(rows, "Dodge", dodge, "%")
+
+    local stamDelta, health = delta.Stamina or 0, delta.Health or 0
+    if stamDelta ~= 0 then
+        local current, after = EffectivePrimaryDelta(LE_UNIT_STAT_STAMINA, stamDelta)
+        local perStamina = SafeDelta(UnitHPPerStamina, "player")
+        local derived = current and after and perStamina and BreakpointDelta(current, after, 20, perStamina)
+        if derived then health = health + derived end
+    end
+    -- Endurance increases a Tauren's total health by 5%, including the health
+    -- gained or lost from an item. Preserve the client's Stamina breakpoint,
+    -- then apply the racial modifier and truncate toward zero.
+    local _, race = UnitRace("player")
+    if race == "Tauren" then health = TruncateTowardZero(health * 1.05) end
+    AddRow(rows, "Health", health)
+
+    local mana = delta.Mana or 0
+    if intDelta ~= 0 then
+        local current, after = EffectivePrimaryDelta(LE_UNIT_STAT_INTELLECT, intDelta)
+        local derived = current and after and BreakpointDelta(current, after, 20, 15)
+        if derived then mana = mana + derived end
+    end
+    AddRow(rows, "Mana", mana)
 end
 
--- Measure the marginal regen of Spirit from two gear states. Subtracting
--- readings cancels the character's base regen.
-local sample, slopes
-local function SampleRegen()
-    local _, spirit = UnitStat("player", 5)
-    local _, intellect = UnitStat("player", 4)
-    local health = GetHealthRegenFromSpirit()
-    local mana = GetManaRegenFromSpirit()
-    for _, value in ipairs({ spirit, intellect, health, mana }) do
-        if issecretvalue and issecretvalue(value) then return end
+local function KnowsMoonkinForm()
+    if C_SpellBook and type(C_SpellBook.IsSpellKnown) == "function"
+        and Enum and Enum.SpellBookSpellBank then
+        local ok, known = pcall(C_SpellBook.IsSpellKnown, 24858, Enum.SpellBookSpellBank.Player)
+        if ok and type(known) == "boolean" then return known end
     end
-    if not spirit or not health then return end
-    local context = UnitLevel("player") .. "/" .. GetShapeshiftForm()
-    if sample and context == sample.context and intellect == sample.intellect then
-        local change = spirit - sample.spirit
-        if change ~= 0 then
-            slopes = { health = (health - sample.health) * 3.75 / change,
-                mana = mana and sample.mana and (mana - sample.mana) * 5 / change }
-        elseif health ~= sample.health or mana ~= sample.mana then
-            slopes = nil
-        end
-    elseif sample then
-        slopes = nil
+    if type(IsSpellKnown) == "function" then
+        local ok, known = pcall(IsSpellKnown, 24858)
+        if ok and type(known) == "boolean" then return known end
     end
-    sample = { spirit = spirit, intellect = intellect, health = health, mana = mana, context = context }
-    wipe(cache)
+    return false
 end
-local sampler = CreateFrame("Frame")
-for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "PLAYER_EQUIPMENT_CHANGED", "PLAYER_LEVEL_UP", "UPDATE_SHAPESHIFT_FORM" }) do
-    sampler:RegisterEvent(event)
-end
-sampler:SetScript("OnEvent", function() C_Timer.After(0.25, SampleRegen) end)
 
 local function BuildRows(newLink, oldLink)
     local incoming, equipped = Stats(newLink), Stats(oldLink)
     if not incoming or not equipped then return end
-    local delta = Difference(incoming, equipped)
-    local derived = {}
-    AddDerived(delta, derived)
-    local rows = {}
-    -- Blizzard already shows the primary-stat deltas. Keep them in the
-    -- calculation, but only display derived/direct values here.
-    local order = { "Health", "AttackPower", "RangedAttackPower", "Crit", "SpellCrit", "Dodge",
-        "Parry", "Hit", "Haste", "SpellPower", "Healing", "MP5", "Mana" }
-    for _, key in ipairs(order) do
-        local value = derived[key] or delta[key] or 0
-        if key == "AttackPower" or key == "RangedAttackPower" or key == "Crit" or key == "SpellCrit"
-            or key == "Dodge" or key == "Parry" or key == "Hit" or key == "Haste" then
-            value = derived[key] or 0
-        end
-        if value ~= 0 then
-            local suffix = (key == "Crit" or key == "SpellCrit" or key == "Dodge" or key == "Parry"
-                or key == "Hit" or key == "Haste") and "%" or ""
-            rows[#rows + 1] = { LABELS[key] .. ": " .. Signed(value) .. suffix, value > 0 and 0.35 or 1, value > 0 and 1 or 0.35, value > 0 and 0.5 or 0.35 }
-        end
-    end
-    local spirit = delta.Spirit or 0
-    if spirit ~= 0 then
-        local _, class = UnitClass("player")
-        local _, currentSpirit = UnitStat("player", 5)
-        if not UsableNumber(currentSpirit) then return rows end
-        local function addRate(label, rate, readRegen, scale)
-            -- A single reading gives an average per point, not a marginal
-            -- rate. Use it until a gear swap measures the slope.
-            if rate == nil then
-                local regen = readRegen()
-                if issecretvalue and (issecretvalue(currentSpirit) or issecretvalue(regen)) then return end
-                if not currentSpirit or currentSpirit <= 0 or not regen then return end
-                rate = regen * scale / currentSpirit
+    local delta, rows = Difference(incoming, equipped), {}
+    for _, spec in ipairs(DIRECT_ROWS) do AddRow(rows, spec[2], delta[spec[1]], spec[3]) end
+
+    local _, classFile = UnitClass("player")
+    if classFile == "DRUID" then
+        -- Show the complete effective armor delta by form, rather than a
+        -- separate raw armor row plus an Agility-only row.
+        local baseArmorDelta = delta.Armor or 0
+        local bonusArmorDelta = delta.BonusArmor or 0
+        local agilityArmorDelta = (delta.Agility or 0) * 2
+        local armorMultipliers = { Cat = 1, Bear = 2.8, Humanoid = 1, Moonkin = 4.6 }
+        local forms = { "Cat", "Bear", KnowsMoonkinForm() and "Moonkin" or "Humanoid" }
+        for _, form in ipairs(forms) do
+            local formRows = {}
+            AddPrimaryConversions(formRows, delta, form, classFile)
+            AddRow(formRows, "Effective armor",
+                baseArmorDelta * armorMultipliers[form] + bonusArmorDelta + agilityArmorDelta)
+            if #formRows > 0 then
+                rows[#rows + 1] = { form, heading = true }
+                for _, row in ipairs(formRows) do rows[#rows + 1] = row end
             end
-            local value = spirit * rate
-            rows[#rows + 1] = { label .. ": " .. Signed(value), value > 0 and 0.35 or 1,
-                value > 0 and 1 or 0.35, value > 0 and 0.5 or 0.35 }
         end
-        addRate("Health regen", slopes and slopes.health, GetHealthRegenFromSpirit, 3.75)
-        if class ~= "WARRIOR" and class ~= "ROGUE" then
-            addRate("Mana regen", slopes and slopes.mana, GetManaRegenFromSpirit, 5)
-        end
+    else
+        local armor = (delta.Armor or 0) + (delta.BonusArmor or 0)
+        AddRow(rows, "Armor", armor)
+        AddPrimaryConversions(rows, delta, "Player", classFile)
     end
     return rows
 end
-
 local function OwnerOf(frame)
     if frame == ShoppingTooltip1 or frame == ShoppingTooltip2 then return GameTooltip end
     if frame == ItemRefShoppingTooltip1 or frame == ItemRefShoppingTooltip2 then return ItemRefTooltip end
 end
 
 local footers = {}
+
 local function GetFooter(frame)
     if footers[frame] then return footers[frame] end
     local footer = CreateFrame("Frame", nil, frame)
-    footer:SetPoint("TOPLEFT", frame, "BOTTOMLEFT")
-    footer:SetPoint("TOPRIGHT", frame, "BOTTOMRIGHT")
+    footer:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", 0, 0)
+    footer:SetPoint("TOPRIGHT", frame, "BOTTOMRIGHT", 0, 0)
+    footer:SetFrameStrata(frame:GetFrameStrata())
+    footer:SetFrameLevel(frame:GetFrameLevel() + 2)
+
     local skin = CreateFrame("Frame", nil, footer, "NineSlicePanelTemplate")
     skin:SetAllPoints()
     skin:SetFrameLevel(footer:GetFrameLevel())
@@ -312,51 +387,79 @@ local function GetFooter(frame)
     else
         skin:SetCenterColor(TOOLTIP_DEFAULT_BACKGROUND_COLOR:GetRGB())
     end
+
     local label = footer:CreateFontString(nil, "OVERLAY", "GameTooltipText")
     label:SetPoint("TOPLEFT", 10, -7)
+    label:SetPoint("TOPRIGHT", -10, -7)
     label:SetJustifyH("LEFT")
     footer.label = label
     footers[frame] = footer
     return footer
 end
 
-TooltipDataProcessor.AddTooltipPreCall(TooltipDataProcessor.AllTypes, function(frame)
+local function HideFooter(frame)
     drawn[frame] = nil
     if footers[frame] then footers[frame]:Hide() end
-end)
+end
 
-TooltipDataProcessor.AddLinePostCall(Enum.TooltipDataLineType.ItemName, function(frame)
+local function ShowComparisonStats(frame)
     local owner = OwnerOf(frame)
-    if not enabled or not owner or drawn[frame] or frame:IsForbidden() then return end
+    if not enabled or not owner or frame:IsForbidden() then return end
     local candidate, equipped = ItemLink(owner), ItemLink(frame)
     if issecretvalue and (issecretvalue(candidate) or issecretvalue(equipped)) then return end
     if not candidate or not equipped or candidate == equipped then return end
-    local entry = cache[frame]
-    if not entry or entry.candidate ~= candidate or entry.equipped ~= equipped then
-        local rows = BuildRows(candidate, equipped)
-        if not rows then return end
-        entry = { candidate = candidate, equipped = equipped, rows = rows }
-        cache[frame] = entry
-    end
-    drawn[frame] = entry
-    if #entry.rows == 0 then return end
-    local footer = GetFooter(frame)
-    if footer.entry ~= entry then
-        local lines = { "|cffffd100Forever stat changes|r" }
-        for _, row in ipairs(entry.rows) do
-            lines[#lines + 1] = (row[2] == 1 and "|cffff5959" or "|cff59ff80") .. row[1] .. "|r"
-        end
-        footer.label:SetText(table.concat(lines, "\n"))
-        footer:SetHeight(footer.label:GetStringHeight() + 14)
-        footer.entry = entry
-    end
-    footer:Show()
-end)
 
-for _, owner in ipairs({ GameTooltip, ItemRefTooltip }) do
-    owner:HookScript("OnHide", function() wipe(cache) end)
+    local comparisonKey = candidate .. "\001" .. equipped
+    if drawn[frame] == comparisonKey then return end
+    local rows = BuildRows(candidate, equipped)
+    if not rows or #rows == 0 then return end
+    drawn[frame] = comparisonKey
+    local lines = { "|cff3399ffSecondary Stat Changes|r" }
+    local _, classFile = UnitClass("player")
+    local classColor = RAID_CLASS_COLORS and RAID_CLASS_COLORS[classFile]
+    local classHex = "ffffffff"
+    if classColor then
+        classHex = string.format("ff%02x%02x%02x",
+            math.floor(classColor.r * 255 + 0.5),
+            math.floor(classColor.g * 255 + 0.5),
+            math.floor(classColor.b * 255 + 0.5))
+    end
+    for _, row in ipairs(rows) do
+        if row.heading then
+            lines[#lines + 1] = " "
+            lines[#lines + 1] = "|c" .. classHex .. row[1] .. "|r"
+            lines[#lines + 1] = "|cff3399ff--------------------|r"
+        else
+            local color = row.note and "|cffaaaaaa" or row[2] == 1 and "|cffff5959" or "|cff59ff80"
+            lines[#lines + 1] = color .. row[1] .. "|r"
+        end
+    end
+    local footer = GetFooter(frame)
+    footer.label:SetText(table.concat(lines, "\n"))
+    footer:SetHeight(footer.label:GetStringHeight() + 14)
+    footer:Show()
 end
 
+-- Forever's tooltip line post-call runs after the native item text is built.
+-- Keep our custom stats in a separate panel below that tooltip so Blizzard's
+-- comparison lines remain intact and in their normal order.
+TooltipDataProcessor.AddTooltipPreCall(TooltipDataProcessor.AllTypes, function(frame)
+    HideFooter(frame)
+end)
+
+TooltipDataProcessor.AddLinePostCall(Enum.TooltipDataLineType.ItemName, function(frame)
+    if not enabled or not OwnerOf(frame) or frame:IsForbidden() then return end
+    ShowComparisonStats(frame)
+end)
+
+for _, frame in ipairs({ ShoppingTooltip1, ShoppingTooltip2,
+    ItemRefShoppingTooltip1, ItemRefShoppingTooltip2 }) do
+    if frame then
+        frame:HookScript("OnHide", function(self)
+            HideFooter(self)
+        end)
+    end
+end
 SLASH_FOREVERSTATCOMPARE1 = "/fsc"
 SlashCmdList.FOREVERSTATCOMPARE = function(msg)
     local command = (msg or ""):lower():match("^%s*(%S*)")

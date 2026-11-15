@@ -4,5 +4,4 @@
 ## Author: atr2982
 ## Version: 1.0.0
 ## Category: Tooltip
-
 ForeverStatCompare.lua
