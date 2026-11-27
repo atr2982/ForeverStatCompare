@@ -2,6 +2,7 @@ local ADDON = ...
 
 local enabled = true
 
+local cache = {}
 local drawn = {}
 
 -- One registry handles direct item bonuses and primary-stat inputs. Keys are
@@ -357,12 +358,15 @@ local function OwnerOf(frame)
 end
 
 local footers = {}
+local pendingFooterPositions = {}
+local footerPositioner = CreateFrame("Frame", nil, UIParent)
+footerPositioner:SetSize(1, 1)
+footerPositioner:Show()
 
 local function GetFooter(frame)
     if footers[frame] then return footers[frame] end
-    local footer = CreateFrame("Frame", nil, frame)
-    footer:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", 0, 0)
-    footer:SetPoint("TOPRIGHT", frame, "BOTTOMRIGHT", 0, 0)
+    local footer = CreateFrame("Frame", nil, UIParent)
+    footer:SetClampedToScreen(true)
     footer:SetFrameStrata(frame:GetFrameStrata())
     footer:SetFrameLevel(frame:GetFrameLevel() + 2)
 
@@ -397,9 +401,103 @@ local function GetFooter(frame)
     return footer
 end
 
+local function AnchorFooter(frame, footer)
+    local header = frame.CompareHeader or frame
+    footer:SetWidth(frame:GetWidth())
+    footer:SetHeight(footer.label:GetStringHeight() + 14)
+    footer:ClearAllPoints()
+
+    local frameBottom, screenBottom = frame:GetBottom(), UIParent:GetBottom()
+    local frameScale = frame:GetEffectiveScale()
+    local screenScale = UIParent:GetEffectiveScale()
+    local footerHeight = footer:GetHeight() * footer:GetEffectiveScale()
+    local roomBelow = frameBottom and screenBottom
+        and (frameBottom * frameScale - screenBottom * screenScale)
+
+    if roomBelow and roomBelow < footerHeight then
+        local screenTop = UIParent:GetTop()
+        local headerTop = header:GetTop()
+        local roomAbove = screenTop and headerTop
+            and (screenTop * screenScale - headerTop * header:GetEffectiveScale()) or 0
+        local shiftDown = math.max(0, footerHeight - roomAbove)
+
+        if shiftDown > 0 then
+            local group
+            if frame == ShoppingTooltip1 or frame == ShoppingTooltip2 then
+                group = { ShoppingTooltip1, ShoppingTooltip2 }
+            else
+                group = { ItemRefShoppingTooltip1, ItemRefShoppingTooltip2 }
+            end
+
+            local screenLeft = UIParent:GetLeft()
+            local positions = {}
+            local lowestBottom = math.huge
+            for _, comparison in ipairs(group) do
+                if comparison and comparison:IsShown() then
+                    local left, bottom = comparison:GetLeft(), comparison:GetBottom()
+                    if left and bottom then
+                        local scale = comparison:GetEffectiveScale()
+                        positions[#positions + 1] = {
+                            frame = comparison,
+                            left = left * scale,
+                            bottom = bottom * scale,
+                        }
+                        lowestBottom = math.min(lowestBottom, bottom * scale)
+                    end
+                end
+            end
+
+            local availableDown = screenBottom and lowestBottom < math.huge
+                and math.max(0, lowestBottom - screenBottom * screenScale) or 0
+            shiftDown = math.min(shiftDown, availableDown)
+            if screenLeft and screenBottom and shiftDown > 0 then
+                for _, position in ipairs(positions) do
+                    position.frame:ClearAllPoints()
+                    position.frame:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT",
+                        (position.left - screenLeft * screenScale) / screenScale,
+                        (position.bottom - screenBottom * screenScale - shiftDown) / screenScale)
+                end
+            end
+        end
+
+        footer:SetPoint("BOTTOMLEFT", header, "TOPLEFT", 0, 0)
+    else
+        footer:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", 0, 0)
+    end
+end
+
+local function RunQueuedFooterPositions(self)
+    self:SetScript("OnUpdate", nil)
+    local queued = pendingFooterPositions
+    pendingFooterPositions = {}
+    for frame, footer in pairs(queued) do
+        if frame:IsShown() and not frame:IsForbidden() and drawn[frame] == footer.positionKey then
+            AnchorFooter(frame, footer)
+            if not footer:IsShown() then footer:Show() end
+            local header = frame.CompareHeader or frame
+            local bottom, headerTop = frame:GetBottom(), header:GetTop()
+            footer.positionBottom = bottom and bottom * frame:GetEffectiveScale()
+            footer.positionHeaderTop = headerTop and headerTop * header:GetEffectiveScale()
+        end
+    end
+end
+
+local function QueueFooterPosition(frame, footer)
+    footer.positionKey = drawn[frame]
+    pendingFooterPositions[frame] = footer
+    footerPositioner:SetScript("OnUpdate", RunQueuedFooterPositions)
+end
+
 local function HideFooter(frame)
     drawn[frame] = nil
-    if footers[frame] then footers[frame]:Hide() end
+    cache[frame] = nil
+    if footers[frame] then
+        footers[frame]:Hide()
+        footers[frame].comparisonKey = nil
+            footers[frame].positionKey = nil
+            footers[frame].positionBottom = nil
+            footers[frame].positionHeaderTop = nil
+    end
 end
 
 local function ShowComparisonStats(frame)
@@ -410,10 +508,19 @@ local function ShowComparisonStats(frame)
     if not candidate or not equipped or candidate == equipped then return end
 
     local comparisonKey = candidate .. "\001" .. equipped
-    if drawn[frame] == comparisonKey then return end
-    local rows = BuildRows(candidate, equipped)
-    if not rows or #rows == 0 then return end
+    local entry = cache[frame]
+    if not entry or entry.key ~= comparisonKey then
+        local rows = BuildRows(candidate, equipped)
+        if not rows then return end
+        entry = { key = comparisonKey, rows = rows }
+        cache[frame] = entry
+    end
+    if #entry.rows == 0 then
+        cache[frame] = nil
+        return
+    end
     drawn[frame] = comparisonKey
+
     local lines = { "|cff3399ffSecondary Stat Changes|r" }
     local _, classFile = UnitClass("player")
     local classColor = RAID_CLASS_COLORS and RAID_CLASS_COLORS[classFile]
@@ -424,7 +531,7 @@ local function ShowComparisonStats(frame)
             math.floor(classColor.g * 255 + 0.5),
             math.floor(classColor.b * 255 + 0.5))
     end
-    for _, row in ipairs(rows) do
+    for _, row in ipairs(entry.rows) do
         if row.heading then
             lines[#lines + 1] = " "
             lines[#lines + 1] = "|c" .. classHex .. row[1] .. "|r"
@@ -435,21 +542,47 @@ local function ShowComparisonStats(frame)
         end
     end
     local footer = GetFooter(frame)
-    footer.label:SetText(table.concat(lines, "\n"))
-    footer:SetHeight(footer.label:GetStringHeight() + 14)
-    footer:Show()
+    footer:SetWidth(frame:GetWidth())
+    if footer.comparisonKey ~= comparisonKey then
+        footer.label:SetText(table.concat(lines, "\n"))
+        footer.comparisonKey = comparisonKey
+    end
 end
 
 -- Forever's tooltip line post-call runs after the native item text is built.
--- Keep our custom stats in a separate panel below that tooltip so Blizzard's
--- comparison lines remain intact and in their normal order.
+-- Keep our custom stats separate from the native comparison. Move the panel
+-- above the Equipped header only when it would otherwise run off the bottom.
 TooltipDataProcessor.AddTooltipPreCall(TooltipDataProcessor.AllTypes, function(frame)
-    HideFooter(frame)
+    -- Keep the existing panel visible during native tooltip refreshes. The
+    -- matching post-call either repositions it or hides it for non-item data.
+    drawn[frame] = nil
 end)
 
 TooltipDataProcessor.AddLinePostCall(Enum.TooltipDataLineType.ItemName, function(frame)
     if not enabled or not OwnerOf(frame) or frame:IsForbidden() then return end
     ShowComparisonStats(frame)
+end)
+
+TooltipDataProcessor.AddTooltipPostCall(TooltipDataProcessor.AllTypes, function(frame)
+    local footer = footers[frame]
+    if footer and OwnerOf(frame) and not frame:IsForbidden() then
+        if drawn[frame] then
+            local header = frame.CompareHeader or frame
+            local frameBottom = frame:GetBottom()
+            local headerTop = header:GetTop()
+            local frameScale = frame:GetEffectiveScale()
+            local headerScale = header:GetEffectiveScale()
+            local moved = not frameBottom or not headerTop
+                or not footer.positionBottom or not footer.positionHeaderTop
+                or math.abs(frameBottom * frameScale - footer.positionBottom) > 2
+                or math.abs(headerTop * headerScale - footer.positionHeaderTop) > 2
+            if not footer:IsShown() or footer.positionKey ~= drawn[frame] or moved then
+                QueueFooterPosition(frame, footer)
+            end
+        else
+            HideFooter(frame)
+        end
+    end
 end)
 
 for _, frame in ipairs({ ShoppingTooltip1, ShoppingTooltip2,
