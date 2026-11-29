@@ -359,6 +359,7 @@ end
 
 local footers = {}
 local pendingFooterPositions = {}
+local pendingFooterHides = {}
 local footerPositioner = CreateFrame("Frame", nil, UIParent)
 footerPositioner:SetSize(1, 1)
 footerPositioner:Show()
@@ -497,12 +498,57 @@ local function HideFooter(frame)
             footers[frame].positionKey = nil
             footers[frame].positionBottom = nil
             footers[frame].positionHeaderTop = nil
+        footers[frame].auctionHouseContext = nil
+        footers[frame].candidateLink = nil
     end
+end
+
+local function IsAuctionHouseComparison(frame)
+    if OwnerOf(frame) ~= GameTooltip or not GameTooltip.GetOwner then return false end
+    local owner = GameTooltip:GetOwner()
+    while owner do
+        if type(owner.GetAuctionHouseFrame) == "function" then
+            local ok, auctionHouse = pcall(owner.GetAuctionHouseFrame, owner)
+            if ok and auctionHouse then return true end
+        end
+        if type(owner.GetParent) ~= "function" then break end
+        local ok, parent = pcall(owner.GetParent, owner)
+        if not ok then break end
+        owner = parent
+    end
+    return false
+end
+
+local function QueueFooterHide(frame)
+    local ticket = {}
+    pendingFooterHides[frame] = ticket
+    C_Timer.After(0.2, function()
+        if pendingFooterHides[frame] ~= ticket then return end
+        pendingFooterHides[frame] = nil
+        if frame:IsShown() then return end
+
+        -- The Auction House may temporarily hide/rebuild a comparison tooltip
+        -- while the same row remains hovered. Keep its detached panel if the
+        -- owner is still showing that exact item; a changed item or a real
+        -- mouse-leave will fail this check and clear the panel.
+        local footer = footers[frame]
+        local owner = OwnerOf(frame)
+        if footer and footer.auctionHouseContext and owner and owner:IsShown() and footer.candidateLink then
+            local currentLink = ItemLink(owner)
+            if not (issecretvalue and issecretvalue(currentLink)) and currentLink == footer.candidateLink then
+                return
+            end
+        end
+        HideFooter(frame)
+    end)
 end
 
 local function ShowComparisonStats(frame)
     local owner = OwnerOf(frame)
     if not enabled or not owner or frame:IsForbidden() then return end
+    local auctionHouseContext = IsAuctionHouseComparison(frame)
+    pendingFooterHides[frame] = nil
+    if footers[frame] then footers[frame].auctionHouseContext = auctionHouseContext end
     local candidate, equipped = ItemLink(owner), ItemLink(frame)
     if issecretvalue and (issecretvalue(candidate) or issecretvalue(equipped)) then return end
     if not candidate or not equipped or candidate == equipped then return end
@@ -519,6 +565,7 @@ local function ShowComparisonStats(frame)
         cache[frame] = nil
         return
     end
+    pendingFooterHides[frame] = nil
     drawn[frame] = comparisonKey
 
     local lines = { "|cff3399ffSecondary Stat Changes|r" }
@@ -543,6 +590,8 @@ local function ShowComparisonStats(frame)
     end
     local footer = GetFooter(frame)
     footer:SetWidth(frame:GetWidth())
+    footer.auctionHouseContext = auctionHouseContext
+    footer.candidateLink = candidate
     if footer.comparisonKey ~= comparisonKey then
         footer.label:SetText(table.concat(lines, "\n"))
         footer.comparisonKey = comparisonKey
@@ -580,7 +629,11 @@ TooltipDataProcessor.AddTooltipPostCall(TooltipDataProcessor.AllTypes, function(
                 QueueFooterPosition(frame, footer)
             end
         else
-            HideFooter(frame)
+            if IsAuctionHouseComparison(frame) or (footer and footer.auctionHouseContext) then
+                QueueFooterHide(frame)
+            else
+                HideFooter(frame)
+            end
         end
     end
 end)
@@ -589,7 +642,12 @@ for _, frame in ipairs({ ShoppingTooltip1, ShoppingTooltip2,
     ItemRefShoppingTooltip1, ItemRefShoppingTooltip2 }) do
     if frame then
         frame:HookScript("OnHide", function(self)
-            HideFooter(self)
+            local footer = footers[self]
+            if IsAuctionHouseComparison(self) or (footer and footer.auctionHouseContext) then
+                QueueFooterHide(self)
+            else
+                HideFooter(self)
+            end
         end)
     end
 end
