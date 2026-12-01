@@ -13,8 +13,7 @@ local STAT_KEYS = {
     STRENGTH = "Strength", AGILITY = "Agility", STAMINA = "Stamina",
     INTELLECT = "Intellect", SPIRIT = "Spirit", HEALTH = "Health", MANA = "Mana",
     ARMOR = "Armor", ATTACK_POWER = "AttackPower", MELEE_ATTACK_POWER = "AttackPower",
-    RANGED_ATTACK_POWER = "RangedAttackPower", SPELL_POWER = "SpellPower",
-    SPELL_DAMAGE_DONE = "SpellPower", SPELL_HEALING_DONE = "Healing",
+    RANGED_ATTACK_POWER = "RangedAttackPower", SPELL_HEALING_DONE = "Healing",
     HEALTH_REGEN = "HP5", HEALTH_REGENERATION = "HP5",
     MANA_REGENERATION = "MP5", MANA_REGEN = "MP5",
     DEFENSE_SKILL_RATING = "Defense", DEFENSE = "Defense",
@@ -41,7 +40,7 @@ local LABELS = {
     SpellCrit = "Spell crit", Dodge = "Dodge", Parry = "Parry", Block = "Block",
     Hit = "Melee hit", RangedHit = "Ranged hit", SpellHit = "Spell hit",
     Haste = "Melee haste", RangedHaste = "Ranged haste", SpellHaste = "Spell haste",
-    SpellPower = "Spell power", Healing = "Healing", MP5 = "Mana regen",
+    Healing = "Healing", MP5 = "Mana regen",
     HP5 = "Health regen", Mana = "Mana", FireResistance = "Fire resistance",
     NatureResistance = "Nature resistance", FrostResistance = "Frost resistance",
     ShadowResistance = "Shadow resistance", ArcaneResistance = "Arcane resistance",
@@ -172,7 +171,6 @@ local function FindSlot(link)
 end
 
 local DIRECT_ROWS = {
-    { "SpellPower", "Spell power", "" },
     { "Healing", "Healing", "" }, { "HP5", "Health regen", " per 5 sec" },
     { "MP5", "Mana regen", " per 5 sec" },
     { "CritRating", "Crit rating", "" }, { "MeleeCritRating", "Melee crit rating", "" },
@@ -307,6 +305,22 @@ local function AddPrimaryConversions(rows, delta, form, classFile)
     AddRow(rows, "Mana", mana)
 end
 
+-- User-supplied WoW Forever level-60 Spirit estimates, shown as resource
+-- equivalents only. Paladin and Warrior use the lower end of the supplied ranges.
+local SPIRIT_MP5_PER_POINT = {
+    DRUID = 0.50, HUNTER = 0.50, PALADIN = 0.50, SHAMAN = 0.50,
+    PRIEST = 0.625, MAGE = 0.625, WARLOCK = 0.625,
+}
+local SPIRIT_HP5_PER_POINT = { DRUID = 0.225, WARRIOR = 1.90, ROGUE = 1.25 }
+
+local function AddSpiritRegeneration(rows, spiritDelta, classFile)
+    if not UsableNumber(spiritDelta) or spiritDelta == 0 then return end
+    local mp5 = SPIRIT_MP5_PER_POINT[classFile]
+    local hp5 = SPIRIT_HP5_PER_POINT[classFile]
+    if mp5 then AddRow(rows, "MP5", spiritDelta * mp5) end
+    if hp5 then AddRow(rows, "HP5", spiritDelta * hp5) end
+end
+
 local function KnowsMoonkinForm()
     if C_SpellBook and type(C_SpellBook.IsSpellKnown) == "function"
         and Enum and Enum.SpellBookSpellBank then
@@ -337,6 +351,7 @@ local function BuildRows(newLink, oldLink)
         local forms = { "Cat", "Bear", KnowsMoonkinForm() and "Moonkin" or "Humanoid" }
         for _, form in ipairs(forms) do
             local formRows = {}
+            AddSpiritRegeneration(formRows, delta.Spirit, classFile)
             AddPrimaryConversions(formRows, delta, form, classFile)
             AddRow(formRows, "Effective armor",
                 baseArmorDelta * armorMultipliers[form] + bonusArmorDelta + agilityArmorDelta)
@@ -346,6 +361,7 @@ local function BuildRows(newLink, oldLink)
             end
         end
     else
+        AddSpiritRegeneration(rows, delta.Spirit, classFile)
         local armor = (delta.Armor or 0) + (delta.BonusArmor or 0)
         AddRow(rows, "Armor", armor)
         AddPrimaryConversions(rows, delta, "Player", classFile)
