@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.3 — 2026-12-01
+- Bear armor comparisons now check the character's level and learned form, showing Bear or Dire Bear as appropriate and using that Forever spell's item-armor percentage.
+- Native cloak armor now scales with Druid form armor, while armor enchants and non-armor-slot bonuses remain flat.
+
 ## 1.0.2 — 2026-11-30
 - Removed the duplicate Spell Power entry from the custom secondary-stat comparison panel.
 - Added estimated Spirit-derived MP5 and HP5 comparison lines using the supplied Forever class coefficients.

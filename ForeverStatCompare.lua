@@ -76,6 +76,7 @@ local BASE_ARMOR_INVENTORY_TYPES = {
     INVTYPE_HEAD = true, INVTYPE_SHOULDER = true, INVTYPE_CHEST = true,
     INVTYPE_ROBE = true, INVTYPE_WRIST = true, INVTYPE_HAND = true,
     INVTYPE_WAIST = true, INVTYPE_LEGS = true, INVTYPE_FEET = true,
+    INVTYPE_CLOAK = true,
 }
 
 local function Stats(link)
@@ -135,11 +136,12 @@ local function Stats(link)
     if itemArmor == nil then itemArmor = out.Armor or 0 end
     local enchantArmor = enchantStats.armor or 0
     if scalesAsBaseArmor then
-        -- Only white armor from standard armor slots receives a form multiplier.
+        -- Native armor on equipped armor pieces, including cloaks, receives
+        -- the Druid form multiplier. Keep enchant armor separate.
         out.Armor = itemArmor
         out.BonusArmor = enchantArmor
     else
-        -- Armor on jewelry, trinkets, cloaks, and other non-armor slots is a
+        -- Armor on jewelry, trinkets, and other non-armor slots is a
         -- flat bonus. Keep it out of the form-scaled base-armor component.
         out.Armor = 0
         out.BonusArmor = itemArmor + enchantArmor
@@ -334,6 +336,52 @@ local function KnowsMoonkinForm()
     return false
 end
 
+local function KnowsSpell(spellID)
+    if C_SpellBook and type(C_SpellBook.IsSpellKnown) == "function"
+        and Enum and Enum.SpellBookSpellBank then
+        local ok, known = pcall(C_SpellBook.IsSpellKnown, spellID, Enum.SpellBookSpellBank.Player)
+        if ok and type(known) == "boolean" then return known end
+    end
+    if type(IsSpellKnown) == "function" then
+        local ok, known = pcall(IsSpellKnown, spellID)
+        if ok and type(known) == "boolean" then return known end
+    end
+    return false
+end
+
+local function SpellLevelLearned(spellID, fallback)
+    if C_Spell and type(C_Spell.GetSpellLevelLearned) == "function" then
+        local ok, level = pcall(C_Spell.GetSpellLevelLearned, spellID)
+        if ok and UsableNumber(level) and level > 0 then return level end
+    end
+    return fallback
+end
+
+local function LearnedBearForm()
+    local level = UnitLevel("player")
+    if not UsableNumber(level) then return end
+
+    -- Read Forever's learned level and check the actual spellbook so an
+    -- untrained character is never treated as having the higher form.
+    local direBearLevel = SpellLevelLearned(9634, 40)
+    local bearLevel = SpellLevelLearned(5487, 10)
+    if level >= direBearLevel and KnowsSpell(9634) then return "Dire Bear", 9634 end
+    if level >= bearLevel and KnowsSpell(5487) then return "Bear", 5487 end
+end
+
+local function ArmorMultiplierFromSpell(spellID)
+    if not C_Spell or type(C_Spell.GetSpellDescription) ~= "function" then return end
+    local ok, description = pcall(C_Spell.GetSpellDescription, spellID)
+    if not ok or type(description) ~= "string" or description == "" then return end
+
+    -- Forever's Bear Form spell text states the percentage increase to armor
+    -- contributed by items. Convert that client-provided increase to its total
+    -- multiplier; don't assume the character has learned a particular form.
+    local percent = description:match("(%d+)%s*%%")
+    percent = percent and tonumber(percent)
+    if percent then return 1 + percent / 100 end
+end
+
 local function BuildRows(newLink, oldLink)
     local incoming, equipped = Stats(newLink), Stats(oldLink)
     if not incoming or not equipped then return end
@@ -347,16 +395,30 @@ local function BuildRows(newLink, oldLink)
         local baseArmorDelta = delta.Armor or 0
         local bonusArmorDelta = delta.BonusArmor or 0
         local agilityArmorDelta = (delta.Agility or 0) * 2
-        local armorMultipliers = { Cat = 1, Bear = 2.8, Humanoid = 1, Moonkin = 4.6 }
-        local forms = { "Cat", "Bear", KnowsMoonkinForm() and "Moonkin" or "Humanoid" }
+        local bearName, bearSpellID = LearnedBearForm()
+        local bearMultiplier = bearSpellID and ArmorMultiplierFromSpell(bearSpellID)
+        local forms = { { name = "Cat", armorMultiplier = 1 } }
+        if bearName then
+            forms[#forms + 1] = {
+                name = bearName,
+                armorMultiplier = bearMultiplier,
+            }
+        end
+        local hasMoonkinForm = KnowsMoonkinForm()
+        forms[#forms + 1] = {
+            name = hasMoonkinForm and "Moonkin" or "Humanoid",
+            armorMultiplier = hasMoonkinForm and 4.6 or 1,
+        }
         for _, form in ipairs(forms) do
             local formRows = {}
             AddSpiritRegeneration(formRows, delta.Spirit, classFile)
-            AddPrimaryConversions(formRows, delta, form, classFile)
-            AddRow(formRows, "Effective armor",
-                baseArmorDelta * armorMultipliers[form] + bonusArmorDelta + agilityArmorDelta)
+            AddPrimaryConversions(formRows, delta, form.name, classFile)
+            if form.armorMultiplier then
+                AddRow(formRows, "Effective armor",
+                    baseArmorDelta * form.armorMultiplier + bonusArmorDelta + agilityArmorDelta)
+            end
             if #formRows > 0 then
-                rows[#rows + 1] = { form, heading = true }
+                rows[#rows + 1] = { form.name, heading = true }
                 for _, row in ipairs(formRows) do rows[#rows + 1] = row end
             end
         end
