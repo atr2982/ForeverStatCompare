@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.4 — 2026-12-19
+
+- Group identical calculated changes above the Druid form sections in the comparison panel.
+- Remove direct item bonuses already shown in the native tooltip from the custom panel.
+- Keep the comparison panel stable during Auction House and other item hover refreshes, including paired comparisons.
+- Refresh calculations after gear, talent or character stat changes.
+
 ## 1.0.3 — 2026-12-01
 - Bear armor comparisons now check the character's level and learned form, showing Bear or Dire Bear as appropriate and using that Forever spell's item-armor percentage.
 - Native cloak armor now scales with Druid form armor, while armor enchants and non-armor-slot bonuses remain flat.

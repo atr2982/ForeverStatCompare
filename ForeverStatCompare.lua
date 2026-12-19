@@ -172,26 +172,24 @@ local function FindSlot(link)
     end
 end
 
-local DIRECT_ROWS = {
-    { "Healing", "Healing", "" }, { "HP5", "Health regen", " per 5 sec" },
-    { "MP5", "Mana regen", " per 5 sec" },
-    { "CritRating", "Crit rating", "" }, { "MeleeCritRating", "Melee crit rating", "" },
-    { "SpellCritRating", "Spell crit rating", "" },
-    { "ParryRating", "Parry rating", "" }, { "BlockRating", "Block rating", "" },
-    { "HitRating", "Hit rating", "" }, { "MeleeHitRating", "Melee hit rating", "" },
-    { "SpellHitRating", "Spell hit rating", "" }, { "HasteRating", "Haste rating", "" },
-    { "MeleeHasteRating", "Melee haste rating", "" }, { "SpellHasteRating", "Spell haste rating", "" },
-    { "FireResistance", "Fire resistance", "" }, { "NatureResistance", "Nature resistance", "" },
-    { "FrostResistance", "Frost resistance", "" }, { "ShadowResistance", "Shadow resistance", "" },
-    { "ArcaneResistance", "Arcane resistance", "" },
-}
-
 local function AddRow(rows, label, value, suffix)
-    if UsableNumber(value) and math.abs(value) >= 0.005 then
-        rows[#rows + 1] = { label .. ": " .. Signed(value) .. (suffix or ""), value < 0 and 1 or 0.35 }
+    if not UsableNumber(value) or math.abs(value) < 0.000001 then return end
+    suffix = suffix or ""
+    -- Multiple sources can contribute to one calculated stat.
+    for index, row in ipairs(rows) do
+        if row.label == label and row.suffix == suffix then
+            value = row.value + value
+            table.remove(rows, index)
+            break
+        end
+    end
+    if math.abs(value) >= 0.005 then
+        rows[#rows + 1] = {
+            label .. ": " .. Signed(value) .. suffix, value < 0 and 1 or 0.35,
+            label = label, value = value, suffix = suffix,
+        }
     end
 end
-
 local function SafeDelta(fn, ...)
     if type(fn) ~= "function" then return end
     local ok, value = pcall(fn, ...)
@@ -231,98 +229,198 @@ local function TruncateTowardZero(value)
     return math.floor(value)
 end
 
-local function AddPrimaryConversions(rows, delta, form, classFile)
-    local ap = (delta.AttackPower or 0) + (delta.EquipAttackPower or 0)
-    local rangedAP = (delta.RangedAttackPower or 0) + (delta.EquipRangedAttackPower or 0)
-    local strDelta, agiDelta = delta.Strength or 0, delta.Agility or 0
-
-    if strDelta ~= 0 then
-        local amount = ConversionDelta(GetAttackPowerForStat, LE_UNIT_STAT_STRENGTH, strDelta)
-        if amount then ap = ap + amount end
-    end
-    if agiDelta ~= 0 then
-        local melee = ConversionDelta(GetAttackPowerForStat, LE_UNIT_STAT_AGILITY, agiDelta)
-        local ranged = ConversionDelta(GetRangedAttackPowerForStat, LE_UNIT_STAT_AGILITY, agiDelta)
-        if classFile == "DRUID" then
-            if form == "Cat" then ap = ap + agiDelta end
-            if ranged then rangedAP = rangedAP + ranged end
-        else
-            if melee then ap = ap + melee end
-            if ranged then rangedAP = rangedAP + ranged end
-        end
-    end
-    AddRow(rows, "Attack power", ap)
-    if classFile ~= "DRUID" and (classFile == "WARRIOR" or classFile == "HUNTER" or classFile == "ROGUE") then
-        AddRow(rows, "Ranged attack power", rangedAP)
+-- Only calculated changes belong in this panel. Direct item and enchant
+-- bonuses already appear in the native comparison.
+local function AddSharedConversions(rows, delta, heartRank)
+    local intellect = (delta.Intellect or 0) * (1 + (heartRank or 0) * 0.02)
+    if intellect ~= 0 then
+        local crit = ConversionDelta(GetSpellCritChanceFromStat, LE_UNIT_STAT_INTELLECT, intellect)
+        AddRow(rows, "Spell crit", crit and crit * 100, "%")
+        local current, after = EffectivePrimaryDelta(LE_UNIT_STAT_INTELLECT, intellect)
+        local mana = current and after and BreakpointDelta(current, after, 20, 15)
+        AddRow(rows, "Mana", mana)
     end
 
-    if agiDelta ~= 0 then
-        local crit = ConversionDelta(GetCritChanceFromStat, LE_UNIT_STAT_AGILITY, agiDelta)
-        -- Forever's observed unshifted Druid sheet delta at level 32 is
-        -- +0.19% for +18 Agility. The shifted forms use the live Forever
-        -- stat-conversion API above; retain this measured Humanoid-specific
-        -- sheet ratio rather than reusing the shifted-form result.
-        if classFile == "DRUID" and form == "Humanoid" then
-            crit = agiDelta * (0.19 / 18) / 100
-        end
-        AddRow(rows, "Melee crit", crit and crit * 100, "%")
-        if classFile ~= "DRUID" and (classFile == "WARRIOR" or classFile == "HUNTER" or classFile == "ROGUE") then
-            AddRow(rows, "Ranged crit", crit and crit * 100, "%")
+    -- The sheet applies the defense bonus above the level cap. A rating
+    -- conversion is read from the client at the current rating and after
+    -- the replacement, preserving its level-dependent conversion.
+    local defense = delta.Defense or 0
+    if defense ~= 0 and type(UnitDefenseSkill) == "function" then
+        local base, modifier = UnitDefenseSkill("player")
+        local level = UnitLevel("player")
+        if UsableNumber(base) and UsableNumber(modifier) and UsableNumber(level) then
+            local current = base + modifier
+            AddRow(rows, "Dodge", (math.max(0, current + defense - level * 5)
+                - math.max(0, current - level * 5)) * 0.04, "%")
         end
     end
 
-    local intDelta = delta.Intellect or 0
-    if intDelta ~= 0 then
-        local spellCrit = ConversionDelta(GetSpellCritChanceFromStat, LE_UNIT_STAT_INTELLECT, intDelta)
-        AddRow(rows, "Spell crit", spellCrit and spellCrit * 100, "%")
+    local function RatingChange(index, change)
+        if not index or not UsableNumber(change) or change == 0 then return end
+        local current = SafeDelta(GetCombatRating, index)
+        if not current or current + change < 0 then return end
+        local before = SafeDelta(GetCombatRatingBonusForCombatRatingValue, index, current)
+        local after = SafeDelta(GetCombatRatingBonusForCombatRatingValue, index, current + change)
+        if before and after then return after - before end
     end
-
-    -- Forever's verified defense contribution is 0.04 percentage points per
-    -- Defense point. Dodge rating is 12 rating per 1% at every level. The
-    -- server-side Agility-to-Dodge marginal is not exposed by the client, so
-    -- don't infer or print that component.
-    local dodge = (delta.Defense or 0) * 0.04 + (delta.DodgeRating or 0) / 12
+    local dodge = RatingChange(CR_DODGE, delta.DodgeRating)
     AddRow(rows, "Dodge", dodge, "%")
-
-    local stamDelta, health = delta.Stamina or 0, delta.Health or 0
-    if stamDelta ~= 0 then
-        local current, after = EffectivePrimaryDelta(LE_UNIT_STAT_STAMINA, stamDelta)
-        local perStamina = SafeDelta(UnitHPPerStamina, "player")
-        local derived = current and after and perStamina and BreakpointDelta(current, after, 20, perStamina)
-        if derived then health = health + derived end
+    local ratings = {
+        { "Melee crit", CR_CRIT_MELEE, "CritRating", "MeleeCritRating" },
+        { "Ranged crit", CR_CRIT_RANGED, "CritRating", "RangedCritRating" },
+        { "Spell crit", CR_CRIT_SPELL, "CritRating", "SpellCritRating" },
+        { "Melee hit", CR_HIT_MELEE, "HitRating", "MeleeHitRating" },
+        { "Ranged hit", CR_HIT_RANGED, "HitRating", "RangedHitRating" },
+        { "Spell hit", CR_HIT_SPELL, "HitRating", "SpellHitRating" },
+        { "Melee haste", CR_HASTE_MELEE, "HasteRating", "MeleeHasteRating" },
+        { "Ranged haste", CR_HASTE_RANGED, "HasteRating", "RangedHasteRating" },
+        { "Spell haste", CR_HASTE_SPELL, "HasteRating", "SpellHasteRating" },
+        { "Parry", CR_PARRY, nil, "ParryRating" },
+        { "Block", CR_BLOCK, nil, "BlockRating" },
+    }
+    for _, spec in ipairs(ratings) do
+        local change = (spec[3] and delta[spec[3]] or 0) + (delta[spec[4]] or 0)
+        local value = RatingChange(spec[2], change)
+        if value then
+            -- Combine with a conversion already present, such as Intellect
+            -- and spell crit rating, so the same stat appears only once.
+            local found
+            for _, row in ipairs(rows) do
+                if row.label == spec[1] then
+                    local total = row.value + value
+                    row[1] = spec[1] .. ": " .. Signed(total) .. "%"
+                    row[2] = total < 0 and 1 or 0.35
+                    row.value = total
+                    found = true
+                    break
+                end
+            end
+            if not found then AddRow(rows, spec[1], value, "%") end
+        end
     end
-    -- Endurance increases a Tauren's total health by 5%, including the health
-    -- gained or lost from an item. Preserve the client's Stamina breakpoint,
-    -- then apply the racial modifier and truncate toward zero.
-    local _, race = UnitRace("player")
-    if race == "Tauren" then health = TruncateTowardZero(health * 1.05) end
-    AddRow(rows, "Health", health)
-
-    local mana = delta.Mana or 0
-    if intDelta ~= 0 then
-        local current, after = EffectivePrimaryDelta(LE_UNIT_STAT_INTELLECT, intDelta)
-        local derived = current and after and BreakpointDelta(current, after, 20, 15)
-        if derived then mana = mana + derived end
-    end
-    AddRow(rows, "Mana", mana)
 end
 
--- User-supplied WoW Forever level-60 Spirit estimates, shown as resource
--- equivalents only. Paladin and Warrior use the lower end of the supplied ranges.
-local SPIRIT_MP5_PER_POINT = {
-    DRUID = 0.50, HUNTER = 0.50, PALADIN = 0.50, SHAMAN = 0.50,
-    PRIEST = 0.625, MAGE = 0.625, WARLOCK = 0.625,
-}
-local SPIRIT_HP5_PER_POINT = { DRUID = 0.225, WARRIOR = 1.90, ROGUE = 1.25 }
+local function AddHealthConversion(rows, delta, staminaMultiplier)
+    local stamina = delta.Stamina or 0
+    if stamina == 0 then return end
+    local current = StatAmount(LE_UNIT_STAT_STAMINA)
+    local perStamina = SafeDelta(UnitHPPerStamina, "player")
+    if current and perStamina then
+        local health = BreakpointDelta(current, current + stamina * staminaMultiplier, 20, perStamina)
+        AddRow(rows, "Health", health)
+    end
+end
+local HEART_OF_THE_WILD_SPELL_ID = 17003
 
-local function AddSpiritRegeneration(rows, spiritDelta, classFile)
-    if not UsableNumber(spiritDelta) or spiritDelta == 0 then return end
-    local mp5 = SPIRIT_MP5_PER_POINT[classFile]
-    local hp5 = SPIRIT_HP5_PER_POINT[classFile]
-    if mp5 then AddRow(rows, "MP5", spiritDelta * mp5) end
-    if hp5 then AddRow(rows, "HP5", spiritDelta * hp5) end
+local function HeartOfTheWildRank()
+    if not C_ClassTalents or type(C_ClassTalents.GetActiveConfigID) ~= "function"
+        or not C_Traits or type(C_Traits.GetConfigInfo) ~= "function"
+        or type(C_Traits.GetTreeNodes) ~= "function"
+        or type(C_Traits.GetNodeInfo) ~= "function"
+        or type(C_Traits.GetEntryInfo) ~= "function"
+        or type(C_Traits.GetDefinitionInfo) ~= "function" then
+        return 0
+    end
+
+    local ok, rank = pcall(function()
+        local configID = C_ClassTalents.GetActiveConfigID()
+        if not UsableNumber(configID) then return 0 end
+        local config = C_Traits.GetConfigInfo(configID)
+        if type(config) ~= "table" or type(config.treeIDs) ~= "table" then return 0 end
+
+        for _, treeID in ipairs(config.treeIDs) do
+            local nodeIDs = C_Traits.GetTreeNodes(treeID)
+            for _, nodeID in ipairs(nodeIDs or {}) do
+                local node = C_Traits.GetNodeInfo(configID, nodeID)
+                if node and (node.ranksPurchased or 0) > 0 then
+                    for _, entryID in ipairs(node.entryIDs or {}) do
+                        local entry = C_Traits.GetEntryInfo(configID, entryID)
+                        local definition = entry and entry.definitionID
+                            and C_Traits.GetDefinitionInfo(entry.definitionID)
+                        if definition and definition.spellID == HEART_OF_THE_WILD_SPELL_ID then
+                            return node.ranksPurchased
+                        end
+                    end
+                end
+            end
+        end
+        return 0
+    end)
+
+    if ok and UsableNumber(rank) then return math.max(0, math.min(5, rank)) end
+    return 0
 end
 
+local function ActiveFormName(bearName)
+    local id = SafeDelta(GetShapeshiftFormID)
+    if id == 1 then return "Cat" end
+    if id == 5 or id == 8 then return bearName end
+    if id == 31 or id == 35 then return "Moonkin" end
+    if id == 0 then return "Humanoid" end
+end
+local function AddDruidFormConversions(rows, delta, form, heartRank, armorMultiplier, activeForm)
+    local strength = (delta.Strength or 0) * (form == "Cat" and (1 + heartRank * 0.02) or 1)
+    local agility = delta.Agility or 0
+    local ap = ConversionDelta(GetAttackPowerForStat, LE_UNIT_STAT_STRENGTH, strength)
+    if ap then AddRow(rows, "Attack power", ap + (form == "Cat" and agility or 0)) end
+    if not ap and form == "Cat" then AddRow(rows, "Attack power", agility) end
+
+    -- Only the extra armor from the form and Agility is shown. The item's
+    -- printed armor is already visible in the native comparison.
+    if armorMultiplier then
+        AddRow(rows, "Additional armor", (delta.Armor or 0) * (armorMultiplier - 1) + agility * 2)
+    end
+    local bear = form == "Bear" or form == "Dire Bear"
+    AddHealthConversion(rows, delta, bear and (1 + heartRank * 0.04) or 1)
+
+    if form == activeForm and agility ~= 0 then
+        local crit = ConversionDelta(GetCritChanceFromStat, LE_UNIT_STAT_AGILITY, agility)
+        AddRow(rows, "Melee crit", crit and crit * 100, "%")
+    end
+end
+
+-- Move every equal, nonzero calculation to the top of the custom panel.
+-- Missing values are never treated as zero or as a reading for another form.
+local function GroupFormRows(forms, shared)
+    local labels, seen, byForm = {}, {}, {}
+    for index, form in ipairs(forms) do
+        byForm[index] = {}
+        for _, row in ipairs(form.rows) do
+            byForm[index][row.label] = row
+            if not seen[row.label] then
+                labels[#labels + 1] = row.label
+                seen[row.label] = true
+            end
+        end
+    end
+    local common = {}
+    for _, label in ipairs(labels) do
+        local first = byForm[1][label]
+        local equal = first ~= nil
+        for index = 2, #forms do
+            local other = byForm[index][label]
+            if not first or not other or other.suffix ~= first.suffix
+                or math.abs(other.value - first.value) > 0.000001 then
+                equal = false
+                break
+            end
+        end
+        if equal and #forms > 1 then
+            shared[#shared + 1] = first
+            common[label] = true
+        end
+    end
+    for _, form in ipairs(forms) do
+        local remaining = {}
+        for _, row in ipairs(form.rows) do
+            if not common[row.label] then remaining[#remaining + 1] = row end
+        end
+        if #remaining > 0 then
+            shared[#shared + 1] = { form.name, heading = true }
+            for _, row in ipairs(remaining) do shared[#shared + 1] = row end
+        end
+    end
+end
 local function KnowsMoonkinForm()
     if C_SpellBook and type(C_SpellBook.IsSpellKnown) == "function"
         and Enum and Enum.SpellBookSpellBank then
@@ -372,61 +470,52 @@ end
 local function ArmorMultiplierFromSpell(spellID)
     if not C_Spell or type(C_Spell.GetSpellDescription) ~= "function" then return end
     local ok, description = pcall(C_Spell.GetSpellDescription, spellID)
-    if not ok or type(description) ~= "string" or description == "" then return end
-
-    -- Forever's Bear Form spell text states the percentage increase to armor
-    -- contributed by items. Convert that client-provided increase to its total
-    -- multiplier; don't assume the character has learned a particular form.
-    local percent = description:match("(%d+)%s*%%")
+    if not ok or type(description) ~= "string"
+        or (issecretvalue and issecretvalue(description)) then return end
+    -- Match the armor clause specifically. Other percentages can occur in
+    -- the same description. If the localized text cannot be read, omit it.
+    local percent = description:lower():match("armor contribution from items by (%d+)%s*%%")
     percent = percent and tonumber(percent)
     if percent then return 1 + percent / 100 end
 end
-
 local function BuildRows(newLink, oldLink)
     local incoming, equipped = Stats(newLink), Stats(oldLink)
     if not incoming or not equipped then return end
     local delta, rows = Difference(incoming, equipped), {}
-    for _, spec in ipairs(DIRECT_ROWS) do AddRow(rows, spec[2], delta[spec[1]], spec[3]) end
-
     local _, classFile = UnitClass("player")
+    local heartRank = classFile == "DRUID" and HeartOfTheWildRank() or 0
+    AddSharedConversions(rows, delta, heartRank)
     if classFile == "DRUID" then
-        -- Show the complete effective armor delta by form, rather than a
-        -- separate raw armor row plus an Agility-only row.
-        local baseArmorDelta = delta.Armor or 0
-        local bonusArmorDelta = delta.BonusArmor or 0
-        local agilityArmorDelta = (delta.Agility or 0) * 2
         local bearName, bearSpellID = LearnedBearForm()
-        local bearMultiplier = bearSpellID and ArmorMultiplierFromSpell(bearSpellID)
         local forms = { { name = "Cat", armorMultiplier = 1 } }
         if bearName then
-            forms[#forms + 1] = {
-                name = bearName,
-                armorMultiplier = bearMultiplier,
-            }
+            forms[#forms + 1] = { name = bearName, armorMultiplier = ArmorMultiplierFromSpell(bearSpellID) }
         end
-        local hasMoonkinForm = KnowsMoonkinForm()
-        forms[#forms + 1] = {
-            name = hasMoonkinForm and "Moonkin" or "Humanoid",
-            armorMultiplier = hasMoonkinForm and 4.6 or 1,
-        }
+        if KnowsMoonkinForm() then
+            forms[#forms + 1] = { name = "Moonkin", armorMultiplier = 4.6 }
+        end
+        forms[#forms + 1] = { name = "Humanoid", armorMultiplier = 1 }
+        local activeForm = ActiveFormName(bearName)
         for _, form in ipairs(forms) do
-            local formRows = {}
-            AddSpiritRegeneration(formRows, delta.Spirit, classFile)
-            AddPrimaryConversions(formRows, delta, form.name, classFile)
-            if form.armorMultiplier then
-                AddRow(formRows, "Effective armor",
-                    baseArmorDelta * form.armorMultiplier + bonusArmorDelta + agilityArmorDelta)
-            end
-            if #formRows > 0 then
-                rows[#rows + 1] = { form.name, heading = true }
-                for _, row in ipairs(formRows) do rows[#rows + 1] = row end
-            end
+            form.rows = {}
+            AddDruidFormConversions(form.rows, delta, form.name, heartRank, form.armorMultiplier, activeForm)
         end
+        GroupFormRows(forms, rows)
     else
-        AddSpiritRegeneration(rows, delta.Spirit, classFile)
-        local armor = (delta.Armor or 0) + (delta.BonusArmor or 0)
-        AddRow(rows, "Armor", armor)
-        AddPrimaryConversions(rows, delta, "Player", classFile)
+        local strength, agility = delta.Strength or 0, delta.Agility or 0
+        local strAP = ConversionDelta(GetAttackPowerForStat, LE_UNIT_STAT_STRENGTH, strength)
+        local agiAP = ConversionDelta(GetAttackPowerForStat, LE_UNIT_STAT_AGILITY, agility)
+        if strAP and agiAP then AddRow(rows, "Attack power", strAP + agiAP) end
+        if classFile == "WARRIOR" or classFile == "HUNTER" or classFile == "ROGUE" then
+            AddRow(rows, "Ranged attack power", ConversionDelta(GetRangedAttackPowerForStat, LE_UNIT_STAT_AGILITY, agility))
+        end
+        local crit = ConversionDelta(GetCritChanceFromStat, LE_UNIT_STAT_AGILITY, agility)
+        AddRow(rows, "Melee crit", crit and crit * 100, "%")
+        if classFile == "WARRIOR" or classFile == "HUNTER" or classFile == "ROGUE" then
+            AddRow(rows, "Ranged crit", crit and crit * 100, "%")
+        end
+        AddRow(rows, "Additional armor", agility * 2)
+        AddHealthConversion(rows, delta, 1)
     end
     return rows
 end
@@ -436,11 +525,10 @@ local function OwnerOf(frame)
 end
 
 local footers = {}
-local pendingFooterPositions = {}
-local pendingFooterHides = {}
-local footerPositioner = CreateFrame("Frame", nil, UIParent)
-footerPositioner:SetSize(1, 1)
-footerPositioner:Show()
+local pendingPositions = {}
+local pendingHides = {}
+local positioner = CreateFrame("Frame", nil, UIParent)
+positioner:SetSize(1, 1)
 
 local function GetFooter(frame)
     if footers[frame] then return footers[frame] end
@@ -448,6 +536,7 @@ local function GetFooter(frame)
     footer:SetClampedToScreen(true)
     footer:SetFrameStrata(frame:GetFrameStrata())
     footer:SetFrameLevel(frame:GetFrameLevel() + 2)
+    footer:Hide()
 
     local skin = CreateFrame("Frame", nil, footer, "NineSlicePanelTemplate")
     skin:SetAllPoints()
@@ -465,7 +554,7 @@ local function GetFooter(frame)
     local center = frame.NineSlice and frame.NineSlice.Center
     if center then
         skin:SetCenterColor(center:GetVertexColor())
-        skin.Center:SetAlpha(center:GetAlpha())
+        if skin.Center then skin.Center:SetAlpha(center:GetAlpha()) end
         skin:SetAlpha(frame.NineSlice:GetAlpha())
     else
         skin:SetCenterColor(TOOLTIP_DEFAULT_BACKGROUND_COLOR:GetRGB())
@@ -482,258 +571,205 @@ end
 
 local function AnchorFooter(frame, footer)
     local header = frame.CompareHeader or frame
-    footer:SetWidth(frame:GetWidth())
+    local width = frame:GetWidth()
+    if not width or width <= 0 then return false end
+    footer:SetWidth(width)
     footer:SetHeight(footer.label:GetStringHeight() + 14)
+    local bottom, top = frame:GetBottom(), header:GetTop()
+    local screenBottom, screenTop = UIParent:GetBottom(), UIParent:GetTop()
+    local scale, screenScale = frame:GetEffectiveScale(), UIParent:GetEffectiveScale()
+    local height = footer:GetHeight() * footer:GetEffectiveScale()
+    if not bottom or not top or not screenBottom or not screenTop then return false end
+
+    local below = bottom * scale - screenBottom * screenScale
+    local above = screenTop * screenScale - top * header:GetEffectiveScale()
     footer:ClearAllPoints()
-
-    local frameBottom, screenBottom = frame:GetBottom(), UIParent:GetBottom()
-    local frameScale = frame:GetEffectiveScale()
-    local screenScale = UIParent:GetEffectiveScale()
-    local footerHeight = footer:GetHeight() * footer:GetEffectiveScale()
-    local roomBelow = frameBottom and screenBottom
-        and (frameBottom * frameScale - screenBottom * screenScale)
-
-    if roomBelow and roomBelow < footerHeight then
-        local screenTop = UIParent:GetTop()
-        local headerTop = header:GetTop()
-        local roomAbove = screenTop and headerTop
-            and (screenTop * screenScale - headerTop * header:GetEffectiveScale()) or 0
-        local shiftDown = math.max(0, footerHeight - roomAbove)
-
-        if shiftDown > 0 then
-            local group
-            if frame == ShoppingTooltip1 or frame == ShoppingTooltip2 then
-                group = { ShoppingTooltip1, ShoppingTooltip2 }
-            else
-                group = { ItemRefShoppingTooltip1, ItemRefShoppingTooltip2 }
-            end
-
-            local screenLeft = UIParent:GetLeft()
-            local positions = {}
-            local lowestBottom = math.huge
-            for _, comparison in ipairs(group) do
-                if comparison and comparison:IsShown() then
-                    local left, bottom = comparison:GetLeft(), comparison:GetBottom()
-                    if left and bottom then
-                        local scale = comparison:GetEffectiveScale()
-                        positions[#positions + 1] = {
-                            frame = comparison,
-                            left = left * scale,
-                            bottom = bottom * scale,
-                        }
-                        lowestBottom = math.min(lowestBottom, bottom * scale)
-                    end
-                end
-            end
-
-            local availableDown = screenBottom and lowestBottom < math.huge
-                and math.max(0, lowestBottom - screenBottom * screenScale) or 0
-            shiftDown = math.min(shiftDown, availableDown)
-            if screenLeft and screenBottom and shiftDown > 0 then
-                for _, position in ipairs(positions) do
-                    position.frame:ClearAllPoints()
-                    position.frame:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT",
-                        (position.left - screenLeft * screenScale) / screenScale,
-                        (position.bottom - screenBottom * screenScale - shiftDown) / screenScale)
-                end
-            end
-        end
-
+    if below >= height then
+        footer:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", 0, 0)
+    elseif above >= height then
         footer:SetPoint("BOTTOMLEFT", header, "TOPLEFT", 0, 0)
     else
-        footer:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", 0, 0)
-    end
-end
-
-local function RunQueuedFooterPositions(self)
-    self:SetScript("OnUpdate", nil)
-    local queued = pendingFooterPositions
-    pendingFooterPositions = {}
-    for frame, footer in pairs(queued) do
-        if frame:IsShown() and not frame:IsForbidden() and drawn[frame] == footer.positionKey then
-            AnchorFooter(frame, footer)
-            if not footer:IsShown() then footer:Show() end
-            local header = frame.CompareHeader or frame
-            local bottom, headerTop = frame:GetBottom(), header:GetTop()
-            footer.positionBottom = bottom and bottom * frame:GetEffectiveScale()
-            footer.positionHeaderTop = headerTop and headerTop * header:GetEffectiveScale()
+        -- Only position our own panel. Moving a native shopping tooltip
+        -- triggers its layout again and can make the equipped panel flash.
+        local left, right = frame:GetLeft(), frame:GetRight()
+        local screenLeft, screenRight = UIParent:GetLeft(), UIParent:GetRight()
+        local physicalWidth = width * footer:GetEffectiveScale()
+        if right and screenRight and screenRight * screenScale - right * scale >= physicalWidth then
+            footer:SetPoint("TOPLEFT", frame, "TOPRIGHT", 0, 0)
+        elseif left and screenLeft and left * scale - screenLeft * screenScale >= physicalWidth then
+            footer:SetPoint("TOPRIGHT", frame, "TOPLEFT", 0, 0)
+        elseif left and screenLeft then
+            footer:SetPoint("TOPLEFT", UIParent, "TOPLEFT",
+                (left * scale - screenLeft * screenScale) / footer:GetEffectiveScale(), 0)
+        else
+            return false
         end
     end
-end
-
-local function QueueFooterPosition(frame, footer)
-    footer.positionKey = drawn[frame]
-    pendingFooterPositions[frame] = footer
-    footerPositioner:SetScript("OnUpdate", RunQueuedFooterPositions)
+    return true
 end
 
 local function HideFooter(frame)
     drawn[frame] = nil
-    cache[frame] = nil
-    if footers[frame] then
-        footers[frame]:Hide()
-        footers[frame].comparisonKey = nil
-            footers[frame].positionKey = nil
-            footers[frame].positionBottom = nil
-            footers[frame].positionHeaderTop = nil
-        footers[frame].auctionHouseContext = nil
-        footers[frame].candidateLink = nil
+    pendingPositions[frame] = nil
+    pendingHides[frame] = nil
+    local footer = footers[frame]
+    if footer then
+        footer:Hide()
+        footer.comparisonKey = nil
+        footer.equippedLink = nil
     end
-end
-
-local function IsAuctionHouseComparison(frame)
-    if OwnerOf(frame) ~= GameTooltip or not GameTooltip.GetOwner then return false end
-    local owner = GameTooltip:GetOwner()
-    while owner do
-        if type(owner.GetAuctionHouseFrame) == "function" then
-            local ok, auctionHouse = pcall(owner.GetAuctionHouseFrame, owner)
-            if ok and auctionHouse then return true end
-        end
-        if type(owner.GetParent) ~= "function" then break end
-        local ok, parent = pcall(owner.GetParent, owner)
-        if not ok then break end
-        owner = parent
-    end
-    return false
 end
 
 local function QueueFooterHide(frame)
     local ticket = {}
-    pendingFooterHides[frame] = ticket
-    C_Timer.After(0.2, function()
-        if pendingFooterHides[frame] ~= ticket then return end
-        pendingFooterHides[frame] = nil
-        if frame:IsShown() then return end
-
-        -- The Auction House may temporarily hide/rebuild a comparison tooltip
-        -- while the same row remains hovered. Keep its detached panel if the
-        -- owner is still showing that exact item; a changed item or a real
-        -- mouse-leave will fail this check and clear the panel.
-        local footer = footers[frame]
+    pendingHides[frame] = ticket
+    C_Timer.After(0.12, function()
+        if pendingHides[frame] ~= ticket then return end
+        pendingHides[frame] = nil
         local owner = OwnerOf(frame)
-        if footer and footer.auctionHouseContext and owner and owner:IsShown() and footer.candidateLink then
-            local currentLink = ItemLink(owner)
-            if not (issecretvalue and issecretvalue(currentLink)) and currentLink == footer.candidateLink then
+        if frame:IsShown() and owner and owner:IsShown() and drawn[frame] then
+            local candidate, equipped = ItemLink(owner), ItemLink(frame)
+            if type(candidate) == "string" and type(equipped) == "string"
+                and not (issecretvalue and (issecretvalue(candidate) or issecretvalue(equipped)))
+                and candidate .. "\001" .. equipped == drawn[frame] then
                 return
             end
         end
         HideFooter(frame)
     end)
 end
+local function RunPositions(self)
+    self:SetScript("OnUpdate", nil)
+    local queued = pendingPositions
+    pendingPositions = {}
+    for frame, key in pairs(queued) do
+        local footer = footers[frame]
+        if footer and frame:IsShown() and not frame:IsForbidden() and drawn[frame] == key then
+            if AnchorFooter(frame, footer) and not footer:IsShown() then footer:Show() end
+        end
+    end
+end
 
-local function ShowComparisonStats(frame)
+local function QueuePosition(frame, key)
+    pendingPositions[frame] = key
+    positioner:SetScript("OnUpdate", RunPositions)
+end
+
+local function ShowComparisonStats(frame, data)
     local owner = OwnerOf(frame)
     if not enabled or not owner or frame:IsForbidden() then return end
-    local auctionHouseContext = IsAuctionHouseComparison(frame)
-    pendingFooterHides[frame] = nil
-    if footers[frame] then footers[frame].auctionHouseContext = auctionHouseContext end
-    local candidate, equipped = ItemLink(owner), ItemLink(frame)
-    if issecretvalue and (issecretvalue(candidate) or issecretvalue(equipped)) then return end
-    if not candidate or not equipped or candidate == equipped then return end
+    local candidate = ItemLink(owner)
+    local equipped
+    if data then
+        if data.guid and C_Item and C_Item.GetItemLinkByGUID then
+            local ok, link = pcall(C_Item.GetItemLinkByGUID, data.guid)
+            if ok then equipped = link end
+        elseif data.hyperlink then
+            equipped = data.hyperlink
+        end
+    end
+    equipped = equipped or (footers[frame] and footers[frame].equippedLink) or ItemLink(frame)
+    if type(candidate) ~= "string" or type(equipped) ~= "string"
+        or (issecretvalue and (issecretvalue(candidate) or issecretvalue(equipped))) then
+        drawn[frame] = nil
+        QueueFooterHide(frame)
+        return
+    end
+    if candidate == equipped then
+        drawn[frame] = nil
+        QueueFooterHide(frame)
+        return
+    end
 
-    local comparisonKey = candidate .. "\001" .. equipped
+    local key = candidate .. "\001" .. equipped
     local entry = cache[frame]
-    if not entry or entry.key ~= comparisonKey then
-        local rows = BuildRows(candidate, equipped)
-        if not rows then return end
-        entry = { key = comparisonKey, rows = rows }
+    if not entry or entry.key ~= key then
+        local ok, rows = pcall(BuildRows, candidate, equipped)
+        if not ok or not rows then
+            drawn[frame] = nil
+            QueueFooterHide(frame)
+            return
+        end
+        entry = { key = key, rows = rows }
         cache[frame] = entry
     end
     if #entry.rows == 0 then
-        cache[frame] = nil
+        drawn[frame] = nil
+        QueueFooterHide(frame)
         return
     end
-    pendingFooterHides[frame] = nil
-    drawn[frame] = comparisonKey
 
-    local lines = { "|cff3399ffSecondary Stat Changes|r" }
-    local _, classFile = UnitClass("player")
-    local classColor = RAID_CLASS_COLORS and RAID_CLASS_COLORS[classFile]
-    local classHex = "ffffffff"
-    if classColor then
-        classHex = string.format("ff%02x%02x%02x",
-            math.floor(classColor.r * 255 + 0.5),
-            math.floor(classColor.g * 255 + 0.5),
-            math.floor(classColor.b * 255 + 0.5))
-    end
-    for _, row in ipairs(entry.rows) do
-        if row.heading then
-            lines[#lines + 1] = " "
-            lines[#lines + 1] = "|c" .. classHex .. row[1] .. "|r"
-            lines[#lines + 1] = "|cff3399ff--------------------|r"
-        else
-            local color = row.note and "|cffaaaaaa" or row[2] == 1 and "|cffff5959" or "|cff59ff80"
-            lines[#lines + 1] = color .. row[1] .. "|r"
-        end
-    end
+    pendingHides[frame] = nil
+    drawn[frame] = key
     local footer = GetFooter(frame)
-    footer:SetWidth(frame:GetWidth())
-    footer.auctionHouseContext = auctionHouseContext
-    footer.candidateLink = candidate
-    if footer.comparisonKey ~= comparisonKey then
-        footer.label:SetText(table.concat(lines, "\n"))
-        footer.comparisonKey = comparisonKey
-    end
-end
-
--- Forever's tooltip line post-call runs after the native item text is built.
--- Keep our custom stats separate from the native comparison. Move the panel
--- above the Equipped header only when it would otherwise run off the bottom.
-TooltipDataProcessor.AddTooltipPreCall(TooltipDataProcessor.AllTypes, function(frame)
-    -- Keep the existing panel visible during native tooltip refreshes. The
-    -- matching post-call either repositions it or hides it for non-item data.
-    drawn[frame] = nil
-end)
-
-TooltipDataProcessor.AddLinePostCall(Enum.TooltipDataLineType.ItemName, function(frame)
-    if not enabled or not OwnerOf(frame) or frame:IsForbidden() then return end
-    ShowComparisonStats(frame)
-end)
-
-TooltipDataProcessor.AddTooltipPostCall(TooltipDataProcessor.AllTypes, function(frame)
-    local footer = footers[frame]
-    if footer and OwnerOf(frame) and not frame:IsForbidden() then
-        if drawn[frame] then
-            local header = frame.CompareHeader or frame
-            local frameBottom = frame:GetBottom()
-            local headerTop = header:GetTop()
-            local frameScale = frame:GetEffectiveScale()
-            local headerScale = header:GetEffectiveScale()
-            local moved = not frameBottom or not headerTop
-                or not footer.positionBottom or not footer.positionHeaderTop
-                or math.abs(frameBottom * frameScale - footer.positionBottom) > 2
-                or math.abs(headerTop * headerScale - footer.positionHeaderTop) > 2
-            if not footer:IsShown() or footer.positionKey ~= drawn[frame] or moved then
-                QueueFooterPosition(frame, footer)
-            end
-        else
-            if IsAuctionHouseComparison(frame) or (footer and footer.auctionHouseContext) then
-                QueueFooterHide(frame)
+    footer.equippedLink = equipped
+    if footer.comparisonKey ~= key then
+        local lines = { "|cff3399ffSecondary Stat Changes|r" }
+        local _, classFile = UnitClass("player")
+        local color = RAID_CLASS_COLORS and RAID_CLASS_COLORS[classFile]
+        local classHex = "ffffffff"
+        if color then
+            classHex = string.format("ff%02x%02x%02x",
+                math.floor(color.r * 255 + 0.5),
+                math.floor(color.g * 255 + 0.5),
+                math.floor(color.b * 255 + 0.5))
+        end
+        for _, row in ipairs(entry.rows) do
+            if row.heading then
+                lines[#lines + 1] = " "
+                lines[#lines + 1] = "|c" .. classHex .. row[1] .. "|r"
+                lines[#lines + 1] = "|cff3399ff--------------------|r"
             else
-                HideFooter(frame)
+                lines[#lines + 1] = (row[2] == 1 and "|cffff5959" or "|cff59ff80") .. row[1] .. "|r"
             end
         end
+        footer.label:SetText(table.concat(lines, "\n"))
+        footer.comparisonKey = key
+    end
+    QueuePosition(frame, key)
+end
+
+-- The post-call receives a fully processed item. Native comparison frames
+-- retain their own anchors and visibility throughout the draw.
+TooltipDataProcessor.AddTooltipPostCall(TooltipDataProcessor.AllTypes, function(frame, data)
+    if not OwnerOf(frame) or frame:IsForbidden() then return end
+    if data and data.type == Enum.TooltipDataType.Item and enabled then
+        ShowComparisonStats(frame, data)
+    elseif footers[frame] then
+        drawn[frame] = nil
+        QueueFooterHide(frame)
     end
 end)
 
-for _, frame in ipairs({ ShoppingTooltip1, ShoppingTooltip2,
-    ItemRefShoppingTooltip1, ItemRefShoppingTooltip2 }) do
-    if frame then
-        frame:HookScript("OnHide", function(self)
-            local footer = footers[self]
-            if IsAuctionHouseComparison(self) or (footer and footer.auctionHouseContext) then
-                QueueFooterHide(self)
-            else
-                HideFooter(self)
-            end
-        end)
-    end
+local comparisonFrames = { ShoppingTooltip1, ShoppingTooltip2, ItemRefShoppingTooltip1, ItemRefShoppingTooltip2 }
+for _, frame in pairs(comparisonFrames) do
+    if frame then frame:HookScript("OnHide", QueueFooterHide) end
 end
+
+-- Item links alone do not capture changes to the character's stats or talents.
+local events = CreateFrame("Frame")
+for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "PLAYER_LEVEL_UP", "PLAYER_TALENT_UPDATE",
+    "PLAYER_SPECIALIZATION_CHANGED", "UPDATE_SHAPESHIFT_FORM", "UNIT_STATS", "UNIT_AURA" }) do
+    events:RegisterEvent(event)
+end
+events:SetScript("OnEvent", function(_, event, unit)
+    if (event == "UNIT_STATS" or event == "UNIT_AURA" or event == "PLAYER_SPECIALIZATION_CHANGED")
+        and unit and unit ~= "player" then return end
+    cache = {}
+    for frame, footer in pairs(footers) do
+        footer.comparisonKey = nil
+        if enabled and frame:IsShown() and not frame:IsForbidden() then ShowComparisonStats(frame) end
+    end
+end)
+
 SLASH_FOREVERSTATCOMPARE1 = "/fsc"
 SlashCmdList.FOREVERSTATCOMPARE = function(msg)
     local command = (msg or ""):lower():match("^%s*(%S*)")
     if command == "on" then enabled = true
     elseif command == "off" then enabled = false
     else enabled = not enabled end
+    if not enabled then
+        for frame in pairs(footers) do HideFooter(frame) end
+    end
     print("Forever Stat Compare: " .. (enabled and "on" or "off"))
 end
